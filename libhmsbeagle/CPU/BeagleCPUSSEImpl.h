@@ -164,6 +164,10 @@ protected:
     virtual int getPaddedPatternsModulus();
 
 private:
+    // Reuse the generic double SIMD row products for ordered daughters.
+    void propagateJoint(double* a, double* b, const double* child1, const double* matrix1,
+                        const double* child2, const double* matrix2) override;
+
 	virtual void calcStatesStates(double* destP,
                                 const int* states1,
                                 const double* matrices1,

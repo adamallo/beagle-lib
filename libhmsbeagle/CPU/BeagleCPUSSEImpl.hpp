@@ -49,6 +49,17 @@ inline const char* getBeagleCPUSSEName<double>(){ return "CPU-SSE-Double"; };
 template<>
 inline const char* getBeagleCPUSSEName<float>(){ return "CPU-SSE-Single"; };
 
+// The last SIMD lane for odd K is padding, never a transition to another state.
+BEAGLE_CPU_SSE_TEMPLATE
+void BeagleCPUSSEImpl<BEAGLE_CPU_SSE_DOUBLE>::propagateJoint(double* a, double* b,
+        const double* child1, const double* matrix1, const double* child2, const double* matrix2) {
+    const int n = kStateCount;
+    simd::dot(matrix1, n + T_PAD, child1, n,
+              [a, n](int i, V_Real x) { simd::storeVector(a, i, n, x); });
+    simd::dot(matrix2, n + T_PAD, child2, n,
+              [b, n](int i, V_Real x) { simd::storeVector(b, i, n, x); });
+}
+
 /*
  * Calculates partial likelihoods at a node when both children have states.
  */

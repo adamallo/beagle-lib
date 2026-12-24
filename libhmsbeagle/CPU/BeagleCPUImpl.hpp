@@ -532,6 +532,7 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
 
     kThreadingEnabled = false;
     kAutoPartitioningEnabled = false;
+    kAutoRootPartitioningEnabled = false;
     gThreadOperations = NULL;
     gThreadOpCounts = NULL;
     gAutoPartitionOperations = NULL;
@@ -622,10 +623,14 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::getInstanceDetails(BeagleInstanceDetails*
         returnInfo->flags = getFlags();
         returnInfo->flags |= kFlags;
 
-        // Advertise only the generic dense scalar implementation on compatible instances.
-        const long long required = BEAGLE_FLAG_PRECISION_DOUBLE | BEAGLE_FLAG_VECTOR_NONE |
-                                   BEAGLE_FLAG_THREADING_NONE | BEAGLE_FLAG_SCALING_MANUAL;
-        if ((returnInfo->flags & required) == required && !denseMatricesOnDemand() &&
+        // The generic SSE plugin uses NEON on arm64. Other SIMD backends need their own checks.
+        const long long required = BEAGLE_FLAG_PRECISION_DOUBLE | BEAGLE_FLAG_SCALING_MANUAL;
+        long long vectors = BEAGLE_FLAG_VECTOR_NONE;
+#if defined(__aarch64__)
+        vectors |= BEAGLE_FLAG_VECTOR_SSE;
+#endif
+        if ((returnInfo->flags & required) == required && (returnInfo->flags & vectors) &&
+            (kFlags & (BEAGLE_FLAG_THREADING_NONE | BEAGLE_FLAG_THREADING_CPP)) && !denseMatricesOnDemand() &&
             kCompactBufferCount == 0 && kStateCount > 0 && kStateCount != 4 &&
             kPatternCount > 0 && kCategoryCount > 0)
             returnInfo->flags |= BEAGLE_FLAG_JOINT_PARTIALS_V1;
@@ -690,9 +695,6 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::setCPUThreadCount(int threadCount) {
             kAutoPartitioningEnabled = true;
         }
     }
-
-    gPartialTmp1.resize(kPartialsPaddedStateCount * kPartitionCount);
-    gPartialTmp2.resize(kPartialsPaddedStateCount * kPartitionCount);
 
     return BEAGLE_SUCCESS;
 }
@@ -1169,6 +1171,12 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::setPatternPartitions(int partitionCount,
     assert(inPatternPartitions != 0L);
 
     kPartitionCount = partitionCount;
+    // Explicit partitions can also replace an automatically split batch. Its operation
+    // and reduction buffers were sized for the old partition count.
+    kAutoPartitioningEnabled = false;
+    kAutoRootPartitioningEnabled = false;
+    gPartialTmp1.resize(size_t(kPartialsPaddedStateCount) * kPartitionCount);
+    gPartialTmp2.resize(size_t(kPartialsPaddedStateCount) * kPartitionCount);
     gAdjointPartitionBuffers.resize(kStateCount * kStateCount * kPartitionCount, REALTYPE(0));
     free(grandDenominatorDerivTmp);
     free(grandNumeratorDerivTmp);
@@ -1184,16 +1192,6 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::setPatternPartitions(int partitionCount,
         gPatternPartitions = (int*) malloc(sizeof(int) * kPatternCount);
         if (gPatternPartitions == NULL)
             throw std::bad_alloc();
-
-        if (kAutoPartitioningEnabled) {
-            free(gAutoPartitionOperations);
-            if (kAutoRootPartitioningEnabled) {
-                free(gAutoPartitionIndices);
-                free(gAutoPartitionOutSumLogLikelihoods);
-                kAutoRootPartitioningEnabled = false;
-            }
-            kAutoPartitioningEnabled = false;
-        }
     }
     if (!kPartitionsInitialised || partitionCount > kMaxPartitionCount) {
         if (kPartitionsInitialised) {
@@ -1849,6 +1847,26 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::updateJointPartials(const int* operations
             read >= kScaleBufferCount || cumulative < BEAGLE_OP_NONE || cumulative >= kScaleBufferCount ||
             (write >= 0 && read >= 0) || (cumulative >= 0 && (write == cumulative || read == cumulative)))
             return BEAGLE_ERROR_OUT_OF_RANGE;
+    }
+    // Split only after validating the entire batch. Keep each partition's postorder
+    // intact. Long batches can reuse destinations, so bound the expansion by the
+    // capacity allocated by setCPUThreadCount and join before reusing the buffers.
+    if (count && kThreadingEnabled && (byPartition || kAutoPartitioningEnabled)) {
+        const int limit = std::min(kBufferCount, INT_MAX / BEAGLE_PARTITION_OP_COUNT / kPartitionCount);
+        if (limit < 1)
+            return BEAGLE_ERROR_OUT_OF_RANGE;
+        while (count > 0) {
+            const int n = std::min(count, limit);
+            if (!byPartition)
+                autoPartitionPartialsOperations(operations, gAutoPartitionOperations, n, cumulativeScaleIndex);
+            int status = upPartialsByPartitionAsync(byPartition ? operations : gAutoPartitionOperations,
+                                                    byPartition ? n : n * kPartitionCount, &table->second);
+            if (status != BEAGLE_SUCCESS)
+                return status;
+            operations += n * width;
+            count -= n;
+        }
+        return BEAGLE_SUCCESS;
     }
     return runPostOrder(byPartition, operations, count, cumulativeScaleIndex, &table->second);
 }
@@ -4705,7 +4723,7 @@ void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::autoPartitionPartialsOperations(const in
 
 BEAGLE_CPU_TEMPLATE
 int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::upPartialsByPartitionAsync(const int* operations,
-                                                                  int count) {
+                                                                  int count, const JointTable* joint) {
 
     int numOps = BEAGLE_PARTITION_OP_COUNT;
 
@@ -4720,13 +4738,13 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::upPartialsByPartitionAsync(const int* ope
     }
 
     for (int i=0; i<kNumThreads; i++) {
-        auto b1658 = std::bind(&BeagleCPUImpl<BEAGLE_CPU_GENERIC>::upPartials, this,
-                      true,
-                      (const int*) gThreadOperations[i],
-                      gThreadOpCounts[i],
-                      BEAGLE_OP_NONE,
-                      BEAGLE_PARTIALS_BOTTOM);
-        std::packaged_task<void()> threadTask([b = std::move(b1658)]() mutable { b(); });
+        // Ordinary pruning still dispatches to the implementation's virtual method.
+        std::packaged_task<void()> threadTask([this, i, joint]() {
+            if (joint)
+                runPostOrder(true, gThreadOperations[i], gThreadOpCounts[i], BEAGLE_OP_NONE, joint);
+            else
+                upPartials(true, gThreadOperations[i], gThreadOpCounts[i], BEAGLE_OP_NONE, BEAGLE_PARTIALS_BOTTOM);
+        });
 
         gFutures[i] = threadTask.get_future();
         threadData* td = &gThreads[i];
@@ -4891,7 +4909,7 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::runPostOrder(bool byPartition, const int*
             const REALTYPE* fixedScaleFactors = (rescale == 0) ? scalingFactors : NULL;
             if (joint) {
                 calcJointPartials(destPartials, partials1, matrices1, partials2, matrices2,
-                                  *joint, fixedScaleFactors, startPattern, endPattern);
+                                  *joint, fixedScaleFactors, currentPartition, startPattern, endPattern);
             } else if (tipStates1 != NULL) {
                 calcStatesDegree2(destPartials, tipStates1, matrices1, fixedScaleFactors, startPattern, endPattern);
             } else {
@@ -7612,27 +7630,36 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::block(void) {
     return BEAGLE_SUCCESS;
 }
 
-// The single-threaded instance owns two padded scratch vectors. Complete every daughter
-// state before using the sparse rows, since a parent can refer to any pair of states.
+// Scalar reference. Each row starts at a daughter state before branch evolution.
+BEAGLE_CPU_TEMPLATE
+void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::propagateJoint(REALTYPE* a, REALTYPE* b,
+        const REALTYPE* child1, const REALTYPE* matrix1, const REALTYPE* child2, const REALTYPE* matrix2) {
+    for (int i = 0; i < kStateCount; ++i) {
+        const int row = i * kTransPaddedStateCount;
+        REALTYPE x = 0, y = 0;
+        for (int j = 0; j < kStateCount; ++j) {
+            x += matrix1[row + j] * child1[j];
+            y += matrix2[row + j] * child2[j];
+        }
+        a[i] = x;
+        b[i] = y;
+    }
+}
+
+// Each worker owns one pair of padded vectors and finishes a category before
+// reusing them. Complete both products before visiting the contiguous sparse rows.
 BEAGLE_CPU_TEMPLATE
 void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::calcJointPartials(REALTYPE* dest,
         const REALTYPE* child1, const REALTYPE* matrix1, const REALTYPE* child2, const REALTYPE* matrix2,
-        const JointTable& table, const REALTYPE* fixed, int startPattern, int endPattern) {
-    REALTYPE* a = gPartialTmp1.data();
-    REALTYPE* b = gPartialTmp2.data();
+        const JointTable& table, const REALTYPE* fixed, int partition, int startPattern, int endPattern) {
+    const size_t offset = size_t(partition) * kPartialsPaddedStateCount;
+    REALTYPE* a = gPartialTmp1.data() + offset;
+    REALTYPE* b = gPartialTmp2.data() + offset;
     for (int c = 0; c < kCategoryCount; ++c) {
         for (int p = startPattern; p < endPattern; ++p) {
             const int base = (c * kPaddedPatternCount + p) * kPartialsPaddedStateCount;
-            for (int i = 0; i < kStateCount; ++i) {
-                const int row = c * kMatrixSize + i * kTransPaddedStateCount;
-                REALTYPE x = 0, y = 0;
-                for (int j = 0; j < kStateCount; ++j) {
-                    x += matrix1[row + j] * child1[base + j];
-                    y += matrix2[row + j] * child2[base + j];
-                }
-                a[i] = x;
-                b[i] = y;
-            }
+            propagateJoint(a, b, child1 + base, matrix1 + c * kMatrixSize,
+                           child2 + base, matrix2 + c * kMatrixSize);
 
             // One scale per pattern across categories. New factors are computed by
             // the ordinary rescaler only after this operation has filled every category.
@@ -7643,8 +7670,10 @@ void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::calcJointPartials(REALTYPE* dest,
                 REALTYPE sum = 0;
                 for (int r = table.offsets[i]; r < table.offsets[i+1]; ++r)
                     sum += table.probabilities[r] * a[table.left[r]] * b[table.right[r]];
-                dest[base + i] = sum / divisor;
+                dest[base + i] = fixed ? sum / divisor : sum;
             }
+            for (int i = kStateCount; i < kPartialsPaddedStateCount; ++i)
+                dest[base + i] = 0;
         }
     }
 }

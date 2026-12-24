@@ -780,7 +780,11 @@ protected:
     // Propagate both inputs before contracting their ordered joint distribution.
     void calcJointPartials(REALTYPE* dest, const REALTYPE* child1, const REALTYPE* matrix1,
                            const REALTYPE* child2, const REALTYPE* matrix2, const JointTable& table,
-                           const REALTYPE* fixed, int startPattern, int endPattern);
+                           const REALTYPE* fixed, int partition, int startPattern, int endPattern);
+
+    // Only the dense products depend on the CPU vector implementation.
+    virtual void propagateJoint(REALTYPE* a, REALTYPE* b, const REALTYPE* child1,
+                                const REALTYPE* matrix1, const REALTYPE* child2, const REALTYPE* matrix2);
 
     virtual int upPrePartials(bool byPartition,
                               const int* operations,
@@ -971,8 +975,9 @@ protected:
                                                  int count,
                                                  int cumulativeScaleIndex);
 
-    virtual int upPartialsByPartitionAsync(const int* operations,
-                                           int operationCount);
+    // Keep the ordered daughter table attached to the whole batch, including worker jobs.
+    virtual int upPartialsByPartitionAsync(const int* operations, int operationCount,
+                                           const JointTable* joint = nullptr);
 
     virtual int upPrePartialsByPartitionAsync(const int* operations,
                                               int operationCount,
