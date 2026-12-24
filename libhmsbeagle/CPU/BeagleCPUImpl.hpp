@@ -622,6 +622,14 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::getInstanceDetails(BeagleInstanceDetails*
         returnInfo->flags = getFlags();
         returnInfo->flags |= kFlags;
 
+        // Advertise only the generic dense scalar implementation on compatible instances.
+        const long long required = BEAGLE_FLAG_PRECISION_DOUBLE | BEAGLE_FLAG_VECTOR_NONE |
+                                   BEAGLE_FLAG_THREADING_NONE | BEAGLE_FLAG_SCALING_MANUAL;
+        if ((returnInfo->flags & required) == required && !denseMatricesOnDemand() &&
+            kCompactBufferCount == 0 && kStateCount > 0 && kStateCount != 4 &&
+            kPatternCount > 0 && kCategoryCount > 0)
+            returnInfo->flags |= BEAGLE_FLAG_JOINT_PARTIALS_V1;
+
         returnInfo->implName = (char*) getName();
     }
 
@@ -1788,6 +1796,62 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::updateTransitionMatricesWithMultipleModel
     return BEAGLE_SUCCESS;
 }
 
+
+// Validate the sparse law before copying it. Do not silently reorder or renormalize input.
+BEAGLE_CPU_TEMPLATE
+int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::setJointTransitionTable(int index, int states, const int* offsets,
+        const int* left, const int* right, const double* probabilities, int entries) {
+    if (index < 0 || jointTables.count(index) || states != kStateCount || entries < states ||
+        !offsets || !left || !right || !probabilities || offsets[0] != 0 || offsets[states] != entries)
+        return BEAGLE_ERROR_OUT_OF_RANGE;
+    for (int i = 0; i < states; ++i) {
+        int start = offsets[i], end = offsets[i+1];
+        if (start >= end || end > entries)
+            return BEAGLE_ERROR_OUT_OF_RANGE;
+        double mass = 0;
+        for (int r = start; r < end; ++r) {
+            if (left[r] < 0 || left[r] >= states || right[r] < 0 || right[r] >= states ||
+                !std::isfinite(probabilities[r]) || probabilities[r] < 0)
+                return BEAGLE_ERROR_OUT_OF_RANGE;
+            if (r > start && (left[r] < left[r-1] || (left[r] == left[r-1] && right[r] <= right[r-1])))
+                return BEAGLE_ERROR_OUT_OF_RANGE;
+            mass += probabilities[r];
+        }
+        if (std::abs(mass - 1) > 1e-12)
+            return BEAGLE_ERROR_OUT_OF_RANGE;
+    }
+    jointTables.emplace(index, JointTable{{offsets, offsets + states + 1}, {left, left + entries},
+                                          {right, right + entries}, {probabilities, probabilities + entries}});
+    return BEAGLE_SUCCESS;
+}
+
+// Even builds without BEAGLE_INDEX_CHECKS must reject invalid joint operations before the first write.
+BEAGLE_CPU_TEMPLATE
+int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::updateJointPartials(const int* operations, int count,
+        int cumulativeScaleIndex, int tableIndex, bool byPartition) {
+    const auto table = jointTables.find(tableIndex);
+    const int width = byPartition ? BEAGLE_PARTITION_OP_COUNT : BEAGLE_OP_COUNT;
+    if (table == jointTables.end() || count < 0 || count > INT_MAX / width || (count && !operations) ||
+        cumulativeScaleIndex < BEAGLE_OP_NONE || cumulativeScaleIndex >= kScaleBufferCount)
+        return BEAGLE_ERROR_OUT_OF_RANGE;
+    for (int i = 0; i < count; ++i) {
+        const int* op = operations + i * width;
+        const int dest = op[0], write = op[1], read = op[2], a = op[3], b = op[5];
+        const int cumulative = byPartition ? op[8] : cumulativeScaleIndex;
+        if (byPartition && (!kPartitionsInitialised || op[7] < 0 || op[7] >= kPartitionCount))
+            return BEAGLE_ERROR_OUT_OF_RANGE;
+        if (dest < kTipCount || dest >= kBufferCount || dest == a || dest == b ||
+            a < 0 || a >= kBufferCount || b < 0 || b >= kBufferCount ||
+            op[4] < 0 || op[4] >= kMatrixCount || op[6] < 0 || op[6] >= kMatrixCount ||
+            !gPartials[a] || !gPartials[b] || gTipStates[a] || gTipStates[b])
+            return BEAGLE_ERROR_OUT_OF_RANGE;
+        if (write < BEAGLE_OP_NONE || write >= kScaleBufferCount || read < BEAGLE_OP_NONE ||
+            read >= kScaleBufferCount || cumulative < BEAGLE_OP_NONE || cumulative >= kScaleBufferCount ||
+            (write >= 0 && read >= 0) || (cumulative >= 0 && (write == cumulative || read == cumulative)))
+            return BEAGLE_ERROR_OUT_OF_RANGE;
+    }
+    return runPostOrder(byPartition, operations, count, cumulativeScaleIndex, &table->second);
+}
 
 BEAGLE_CPU_TEMPLATE
 int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::updatePartials(const int* operations,
@@ -4730,7 +4794,13 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::upPartials(bool byPartition,
                                                   int count,
                                                   int cumulativeScaleIndex,
                                                   BeaglePartialsType partialsType) {
+    return runPostOrder(byPartition, operations, count, cumulativeScaleIndex, nullptr);
+}
 
+// Decode both layouts once. Ordinary pruning always enters with a null table.
+BEAGLE_CPU_TEMPLATE
+int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::runPostOrder(bool byPartition, const int* operations,
+        int count, int cumulativeScaleIndex, const JointTable* joint) {
     REALTYPE* cumulativeScaleBuffer = NULL;
     if (cumulativeScaleIndex != BEAGLE_OP_NONE)
         cumulativeScaleBuffer = gScaleBuffers[cumulativeScaleIndex];
@@ -4816,10 +4886,13 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::upPartials(bool byPartition,
                      << " readIndex = " << readScalingIndex << "\n";
         }
 
-        if (singleChild) {
+        if (joint || singleChild) {
             // auto-scaling (rescale == 2) is not applied to a single child, which is left unscaled
             const REALTYPE* fixedScaleFactors = (rescale == 0) ? scalingFactors : NULL;
-            if (tipStates1 != NULL) {
+            if (joint) {
+                calcJointPartials(destPartials, partials1, matrices1, partials2, matrices2,
+                                  *joint, fixedScaleFactors, startPattern, endPattern);
+            } else if (tipStates1 != NULL) {
                 calcStatesDegree2(destPartials, tipStates1, matrices1, fixedScaleFactors, startPattern, endPattern);
             } else {
                 calcPartialsDegree2(destPartials, partials1, matrices1, fixedScaleFactors, startPattern, endPattern);
@@ -7537,6 +7610,43 @@ BEAGLE_CPU_TEMPLATE
 int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::block(void) {
     // Do nothing.
     return BEAGLE_SUCCESS;
+}
+
+// The single-threaded instance owns two padded scratch vectors. Complete every daughter
+// state before using the sparse rows, since a parent can refer to any pair of states.
+BEAGLE_CPU_TEMPLATE
+void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::calcJointPartials(REALTYPE* dest,
+        const REALTYPE* child1, const REALTYPE* matrix1, const REALTYPE* child2, const REALTYPE* matrix2,
+        const JointTable& table, const REALTYPE* fixed, int startPattern, int endPattern) {
+    REALTYPE* a = gPartialTmp1.data();
+    REALTYPE* b = gPartialTmp2.data();
+    for (int c = 0; c < kCategoryCount; ++c) {
+        for (int p = startPattern; p < endPattern; ++p) {
+            const int base = (c * kPaddedPatternCount + p) * kPartialsPaddedStateCount;
+            for (int i = 0; i < kStateCount; ++i) {
+                const int row = c * kMatrixSize + i * kTransPaddedStateCount;
+                REALTYPE x = 0, y = 0;
+                for (int j = 0; j < kStateCount; ++j) {
+                    x += matrix1[row + j] * child1[base + j];
+                    y += matrix2[row + j] * child2[base + j];
+                }
+                a[i] = x;
+                b[i] = y;
+            }
+
+            // One scale per pattern across categories. New factors are computed by
+            // the ordinary rescaler only after this operation has filled every category.
+            REALTYPE divisor = 1;
+            if (fixed)
+                divisor = (kFlags & BEAGLE_FLAG_SCALERS_LOG) ? std::exp(fixed[p]) : fixed[p];
+            for (int i = 0; i < kStateCount; ++i) {
+                REALTYPE sum = 0;
+                for (int r = table.offsets[i]; r < table.offsets[i+1]; ++r)
+                    sum += table.probabilities[r] * a[table.left[r]] * b[table.right[r]];
+                dest[base + i] = sum / divisor;
+            }
+        }
+    }
 }
 
 /*

@@ -27,6 +27,7 @@
 #include "libhmsbeagle/CPU/EigenDecomposition.h"
 #include "libhmsbeagle/CPU/AdjointMethods.h"
 
+#include <map>
 #include <vector>
 #include <thread>
 #include <future>
@@ -65,7 +66,7 @@ struct None {};
 struct WithRotation {};
 
 BEAGLE_CPU_TEMPLATE
-class BeagleCPUImpl : public BeagleImpl {
+class BeagleCPUImpl : public JointPartialsImpl {
 
 protected:
     int kBufferCount; /// after initialize this will be partials.size()
@@ -196,6 +197,13 @@ protected:
     std::vector<REALTYPE> gPartialTmp1;
     std::vector<REALTYPE> gPartialTmp2;
 
+    // Each row describes the ordered daughter states conditional on one parent.
+    struct JointTable {
+        std::vector<int> offsets, left, right;
+        std::vector<double> probabilities;
+    };
+    std::map<int, JointTable> jointTables;
+
     REALTYPE* outFirstDerivativesTmp;
     REALTYPE* outSecondDerivativesTmp;
 
@@ -284,6 +292,14 @@ public:
 
     // initialization of instance,  returnInfo can be null
     int getInstanceDetails(BeagleInstanceDetails* returnInfo);
+
+    // Register each model once for the lifetime of this instance.
+    int setJointTransitionTable(int index, int states, const int* offsets, const int* left,
+                                const int* right, const double* probabilities, int entries);
+
+    // Check the full binary batch before modifying partials or scale buffers.
+    int updateJointPartials(const int* operations, int count, int cumulativeScaleIndex,
+                            int tableIndex, bool byPartition);
 
     int setCPUThreadCount(int threadCount);
 
@@ -756,6 +772,15 @@ protected:
                            int operationCount,
                            int cumulativeScalingIndex,
                            BeaglePartialsType partialsType);
+
+    // Share operation decoding, pattern bounds and manual rescaling with ordinary pruning.
+    int runPostOrder(bool byPartition, const int* operations, int count,
+                     int cumulativeScaleIndex, const JointTable* joint);
+
+    // Propagate both inputs before contracting their ordered joint distribution.
+    void calcJointPartials(REALTYPE* dest, const REALTYPE* child1, const REALTYPE* matrix1,
+                           const REALTYPE* child2, const REALTYPE* matrix2, const JointTable& table,
+                           const REALTYPE* fixed, int startPattern, int endPattern);
 
     virtual int upPrePartials(bool byPartition,
                               const int* operations,

@@ -8,15 +8,21 @@ add_library(hmsbeagle-jni SHARED
 
 target_link_libraries(hmsbeagle-jni hmsbeagle)
 
+# The parent JVM loader owns hmsbeagle-jni. A child-loaded plugin can load this
+# companion separately while both JNI libraries share the same core instance list.
+add_library(hmsbeagle-jni-joint SHARED JointPartials.cpp)
+target_link_libraries(hmsbeagle-jni-joint hmsbeagle)
+add_dependencies(hmsbeagle-jni hmsbeagle-jni-joint)
+
 if(APPLE)
-    set_target_properties(hmsbeagle-jni PROPERTIES PREFIX "lib" SUFFIX ".jnilib")
+    set_target_properties(hmsbeagle-jni hmsbeagle-jni-joint PROPERTIES PREFIX "lib" SUFFIX ".jnilib")
 elseif(WIN32)
     set_target_properties(hmsbeagle-jni PROPERTIES PREFIX "" SUFFIX "64.dll")
 elseif(UNIX)
     set_target_properties(hmsbeagle-jni PROPERTIES PREFIX "lib" SUFFIX ".so")
 endif(APPLE)
 
-install(TARGETS hmsbeagle-jni
+install(TARGETS hmsbeagle-jni hmsbeagle-jni-joint
         DESTINATION ${BEAGLE_INSTALL_DIR}
         COMPONENT jni
         )

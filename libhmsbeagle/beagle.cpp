@@ -1444,6 +1444,68 @@ int beagleUpdateTransitionMatricesWithMultipleModels(int instance,
 }
 
 
+// Query the original plugin interface before calling any extension method. In particular,
+// loading a stock v4.2 CPU plugin must never index beyond its virtual method table.
+static int jointImplementation(int instance, beagle::JointPartialsImpl*& joint) {
+    auto* impl = beagle::getBeagleInstance(instance);
+    if (!impl)
+        return BEAGLE_ERROR_UNINITIALIZED_INSTANCE;
+    BeagleInstanceDetails details{};
+    int status = impl->getInstanceDetails(&details);
+    if (status != BEAGLE_SUCCESS)
+        return status;
+    if (!(details.flags & BEAGLE_FLAG_JOINT_PARTIALS_V1))
+        return BEAGLE_ERROR_NO_IMPLEMENTATION;
+    joint = static_cast<beagle::JointPartialsImpl*>(impl);
+    return BEAGLE_SUCCESS;
+}
+
+// Identify the supported version on this instance, independently of the BEAGLE release string.
+int beagleGetJointPartialsCapabilities(int instance) {
+    beagle::JointPartialsImpl* joint;
+    int status = jointImplementation(instance, joint);
+    return status == BEAGLE_SUCCESS ? BEAGLE_JOINT_PARTIALS_VERSION : status;
+}
+
+// Table copies can allocate. Keep C++ exceptions on the native side of the C API.
+int beagleSetJointTransitionTable(int instance, int tableIndex, int stateCount,
+                                  const int* offsets, const int* left, const int* right,
+                                  const double* probabilities, int entryCount) {
+    beagle::JointPartialsImpl* joint;
+    int status = jointImplementation(instance, joint);
+    if (status != BEAGLE_SUCCESS)
+        return status;
+    try {
+        return joint->setJointTransitionTable(tableIndex, stateCount, offsets, left, right, probabilities, entryCount);
+    } catch (const std::bad_alloc&) {
+        return BEAGLE_ERROR_OUT_OF_MEMORY;
+    } catch (...) {
+        return BEAGLE_ERROR_UNIDENTIFIED_EXCEPTION;
+    }
+}
+
+// Pass the original seven fields per operation to the plugin.
+int beagleUpdateJointPartials(int instance, const BeagleOperation* operations, int count,
+                              int cumulativeScaleIndex, int tableIndex) {
+    beagle::JointPartialsImpl* joint;
+    int status = jointImplementation(instance, joint);
+    if (status != BEAGLE_SUCCESS)
+        return status;
+    return joint->updateJointPartials(reinterpret_cast<const int*>(operations), count,
+                                      cumulativeScaleIndex, tableIndex, false);
+}
+
+// The two additional fields select the pattern range and the cumulative buffer.
+int beagleUpdateJointPartialsByPartition(int instance, const BeagleOperationByPartition* operations,
+                                         int count, int tableIndex) {
+    beagle::JointPartialsImpl* joint;
+    int status = jointImplementation(instance, joint);
+    if (status != BEAGLE_SUCCESS)
+        return status;
+    return joint->updateJointPartials(reinterpret_cast<const int*>(operations), count,
+                                      BEAGLE_OP_NONE, tableIndex, true);
+}
+
 int beagleUpdatePartials(const int instance,
                          const BeagleOperation* operations,
                          int operationCount,

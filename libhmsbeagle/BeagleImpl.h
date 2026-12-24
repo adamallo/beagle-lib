@@ -416,6 +416,19 @@ public:
     int resourceNumber;
 };
 
+// Only implementations reporting BEAGLE_FLAG_JOINT_PARTIALS_V1 expose these methods.
+// Keep the base interface unchanged for stock CPU and GPU plugins.
+class JointPartialsImpl : public BeagleImpl {
+public:
+    // Copy a sparse distribution into the instance.
+    virtual int setJointTransitionTable(int index, int states, const int* offsets, const int* left,
+                                        const int* right, const double* probabilities, int entries) = 0;
+
+    // Apply one registered distribution to the whole batch, preserving both operation layouts.
+    virtual int updateJointPartials(const int* operations, int count, int cumulativeScaleIndex,
+                                    int tableIndex, bool byPartition) = 0;
+};
+
 class BeagleImplFactory {
 public:
     virtual BeagleImpl* createImpl(int tipCount,

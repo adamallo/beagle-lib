@@ -214,6 +214,10 @@ enum BeagleFlags {
 #define BEAGLE_FLAG_FRAMEWORK_TINYGPU         (1LL << 45) /**< Use TinyGPU USB4/Thunderbolt eGPU implementation */
 #define BEAGLE_FLAG_PARALLELOPS_FUSED         (1LL << 46) /**< TEST: updatePartials makes one kernel launch, with the operation loop inside the kernel (BUILD_FUSED plugins only) */
 
+/** Instance detail only. The selected plugin implements the optional v1 joint partials interface. */
+#define BEAGLE_FLAG_JOINT_PARTIALS_V1         (1LL << 47)
+#define BEAGLE_JOINT_PARTIALS_VERSION         1
+
 
 /**
  * @anchor BEAGLE_BENCHFLAGS
@@ -1123,6 +1127,35 @@ typedef struct {
     int partition;              /**< index of partition */
     int cumulativeScaleIndex;   /**< index number of scaleBuffer to store accumulated factors */
 } BeagleOperationByPartition;
+
+/** Return the joint partials API version on this instance, or a negative BEAGLE error.
+ * Version 1 supports generic dense scalar double CPU partials with manual scaling and no
+ * threading. The four-state specialization and compact tip buffers are unsupported.
+ * Check the actual instance, as a stock or unsupported plugin can still run ordinary pruning.
+ */
+BEAGLE_DLLEXPORT int beagleGetJointPartialsCapabilities(int instance);
+
+/** Copy an immutable sparse distribution to an unused nonnegative index until instance destruction.
+ * offsets has stateCount+1 entries, starting at zero and ending at entryCount. Each nonempty row
+ * lists unique ordered (left,right) state pairs in increasing lexicographic order. Each of left,
+ * right and probabilities has entryCount elements. Row probabilities are finite, nonnegative
+ * and sum to one within 1e-12. Invalid tables and reused indices return BEAGLE_ERROR_OUT_OF_RANGE.
+ */
+BEAGLE_DLLEXPORT int beagleSetJointTransitionTable(int instance, int tableIndex, int stateCount,
+                                                  const int* offsets, const int* left, const int* right,
+                                                  const double* probabilities, int entryCount);
+
+/** Post-order binary partials with one table for this batch. Each operation propagates both
+ * child partials through their respective matrices, sums ordered products conditional on the
+ * parent and then optionally writes or reads (never both) one factor per pattern. Only new
+ * factors contribute to cumulativeScaleIndex. Pass BEAGLE_OP_NONE to accumulate separately.
+ */
+BEAGLE_DLLEXPORT int beagleUpdateJointPartials(int instance, const BeagleOperation* operations,
+                                              int operationCount, int cumulativeScaleIndex, int tableIndex);
+
+/** As above, restricted to the partition and cumulative scale buffer specified in each operation. */
+BEAGLE_DLLEXPORT int beagleUpdateJointPartialsByPartition(int instance, const BeagleOperationByPartition* operations,
+                                                         int operationCount, int tableIndex);
 
 /**
  * @brief Calculate or queue for calculation partials using a list of partition operations
