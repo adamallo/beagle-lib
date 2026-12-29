@@ -1129,9 +1129,10 @@ typedef struct {
 } BeagleOperationByPartition;
 
 /** Return the joint partials API version on this instance, or a negative BEAGLE error.
- * Version 1 supports generic dense double CPU partials with manual scaling, scalar or
- * arm64 NEON, serial or C++ pattern workers. Set the CPU thread count to enable automatic
- * partitioning. The four-state specialization and compact tip buffers are unsupported.
+ * Version 1 supports generic dense double CPU partials with manual scaling on scalar,
+ * x86-64 SSE and arm64 NEON, serial or with C++ pattern workers. Set the CPU thread
+ * count to enable automatic partitioning. The four-state specialization and compact
+ * tip buffers are unsupported.
  * Check the actual instance, as a stock or unsupported plugin can still run ordinary pruning.
  */
 BEAGLE_DLLEXPORT int beagleGetJointPartialsCapabilities(int instance);

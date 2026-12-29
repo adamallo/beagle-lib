@@ -623,10 +623,10 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::getInstanceDetails(BeagleInstanceDetails*
         returnInfo->flags = getFlags();
         returnInfo->flags |= kFlags;
 
-        // The generic SSE plugin uses NEON on arm64. Other SIMD backends need their own checks.
+        // The generic double plugin uses the same joint row products on SSE and NEON.
         const long long required = BEAGLE_FLAG_PRECISION_DOUBLE | BEAGLE_FLAG_SCALING_MANUAL;
         long long vectors = BEAGLE_FLAG_VECTOR_NONE;
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
         vectors |= BEAGLE_FLAG_VECTOR_SSE;
 #endif
         if ((returnInfo->flags & required) == required && (returnInfo->flags & vectors) &&
