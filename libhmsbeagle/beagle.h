@@ -225,8 +225,8 @@ enum BeagleFlags {
 #define BEAGLE_FLAG_DAUGHTERS_AVX             (1LL << 49)
 /** Experimental. Request alone, never as part of automatic width selection. */
 #define BEAGLE_FLAG_DAUGHTERS_AVX512          (1LL << 50)
-/** Two double-precision patterns on ARM64, via the CPU-SSE plugin. */
-#define BEAGLE_FLAG_DAUGHTERS_NEON            (1LL << 51)
+/** Sixteen patterns on ARM64. Leave bit 51 reserved for the earlier pair kernel. */
+#define BEAGLE_FLAG_DAUGHTERS_NEON            (1LL << 52)
 
 
 /**

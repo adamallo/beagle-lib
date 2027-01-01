@@ -588,9 +588,12 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
     if (DOUBLE_PRECISION && kStateCount != 4 && !kCompactBufferCount &&
         (kFlags & BEAGLE_FLAG_SCALING_MANUAL) && (getFlags() & BEAGLE_FLAG_VECTOR_SSE)) {
 #if defined(__aarch64__)
-        constexpr auto pairFlag = BEAGLE_FLAG_DAUGHTERS_NEON;
+        if (preferenceFlags & BEAGLE_FLAG_DAUGHTERS_NEON) {
+            daughterKernel = daughterNEON;
+            daughterWidth = neonDaughterWidth;
+            kFlags |= BEAGLE_FLAG_DAUGHTERS_NEON;
+        }
 #else
-        constexpr auto pairFlag = BEAGLE_FLAG_DAUGHTERS_SSE2;
         // The x86 CPU probes include OS support for the required register state.
 #ifdef PHYFUM_DAUGHTER_AVX512
         // An experimental width must be the sole daughter preference. Even a
@@ -610,12 +613,12 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
             kFlags |= BEAGLE_FLAG_DAUGHTERS_AVX;
         } else
 #endif
-#endif
-        if (preferenceFlags & pairFlag) {
+        if (preferenceFlags & BEAGLE_FLAG_DAUGHTERS_SSE2) {
             daughterKernel = daughterSSE2;
             daughterWidth = 2;
-            kFlags |= pairFlag;
+            kFlags |= BEAGLE_FLAG_DAUGHTERS_SSE2;
         }
+#endif
     }
 #endif
     if (daughterKernel)
@@ -7709,7 +7712,7 @@ void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::calcJointPartials(REALTYPE* dest,
                         propagateJoint(x + j, y + j, child1 + base + j, matrix1 + c * kMatrixSize,
                                        child2 + base + j, matrix2 + c * kMatrixSize);
                     }
-                    double raw[8];
+                    double raw[neonDaughterWidth];
                     const double* divisor = fixed ? fixed + p : nullptr;
                     if (fixed && (kFlags & BEAGLE_FLAG_SCALERS_LOG)) {
                         for (int lane = 0; lane < width; ++lane)

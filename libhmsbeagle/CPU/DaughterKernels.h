@@ -15,6 +15,8 @@ struct JointTable {
 // W * stride doubles for interleaving. A null divisor means no factor reuse.
 using DaughterKernel = void(const JointTable& table, int states, int stride,
                             double* a, double* b, double* dest, const double* divisor);
+constexpr int neonDaughterWidth = 16;
+DaughterKernel daughterNEON;
 DaughterKernel daughterSSE2;
 DaughterKernel daughterAVX;
 DaughterKernel daughterAVX512;
