@@ -582,11 +582,21 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
     gBranchEigenInfo.resize(kMatrixCount);
 
 #if defined(PHYFUM_DAUGHTER_SSE2) && defined(__x86_64__)
-    // Only the dense double CPU-SSE plugin builds these routines. Prefer the
-    // widest requested width. The compiler's AVX probe also checks OS support
-    // for saving XMM and YMM registers. No AVX instructions run in this file.
+    // Only the dense double CPU-SSE plugin builds these routines. The compiler's
+    // CPU probes include OS support for the required vector register state.
     if (DOUBLE_PRECISION && kStateCount != 4 && !kCompactBufferCount &&
         (kFlags & BEAGLE_FLAG_SCALING_MANUAL) && (getFlags() & BEAGLE_FLAG_VECTOR_SSE)) {
+#ifdef PHYFUM_DAUGHTER_AVX512
+        // An experimental width must be the sole daughter preference. Even a
+        // combined request for every width stays on the established AVX/SSE2 path.
+        const long long daughters = preferenceFlags & (BEAGLE_FLAG_DAUGHTERS_SSE2 |
+                BEAGLE_FLAG_DAUGHTERS_AVX | BEAGLE_FLAG_DAUGHTERS_AVX512);
+        if (daughters == BEAGLE_FLAG_DAUGHTERS_AVX512 && __builtin_cpu_supports("avx512f")) {
+            daughterKernel = daughterAVX512;
+            daughterWidth = 8;
+            kFlags |= BEAGLE_FLAG_DAUGHTERS_AVX512;
+        } else
+#endif
 #ifdef PHYFUM_DAUGHTER_AVX
         if ((preferenceFlags & BEAGLE_FLAG_DAUGHTERS_AVX) && __builtin_cpu_supports("avx")) {
             daughterKernel = daughterAVX;
@@ -7692,7 +7702,7 @@ void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::calcJointPartials(REALTYPE* dest,
                         propagateJoint(x + j, y + j, child1 + base + j, matrix1 + c * kMatrixSize,
                                        child2 + base + j, matrix2 + c * kMatrixSize);
                     }
-                    double raw[4];
+                    double raw[8];
                     const double* divisor = fixed ? fixed + p : nullptr;
                     if (fixed && (kFlags & BEAGLE_FLAG_SCALERS_LOG)) {
                         for (int lane = 0; lane < width; ++lane)

@@ -17,6 +17,7 @@ using DaughterKernel = void(const JointTable& table, int states, int stride,
                             double* a, double* b, double* dest, const double* divisor);
 DaughterKernel daughterSSE2;
 DaughterKernel daughterAVX;
+DaughterKernel daughterAVX512;
 
 // Contract one block. Each lane follows the scalar (weight * left) * right
 // order. Specialize factor reuse outside the row loop to omit unused divides.

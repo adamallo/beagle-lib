@@ -56,9 +56,9 @@ add_library(hmsbeagle-cpu-sse SHARED
         )
 
 # Keep the dispatcher and the existing branch products at the build's baseline
-# ISA. Only the four-pattern translation unit needs AVX. Native tuning must
+# ISA. Only the individual AVX kernels need wider instructions. Native tuning must
 # remain off for binaries intended to run on a different CPU.
-option(BUILD_PHYFUM_DAUGHTER_AVX "Include four-pattern AVX joint daughter sums on x86-64" ON)
+option(BUILD_PHYFUM_DAUGHTER_AVX "Include AVX and experimental AVX-512 daughter sums on x86-64" ON)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND
    CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     target_sources(hmsbeagle-cpu-sse PRIVATE DaughterSSE2.cpp)
@@ -68,6 +68,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND
         target_sources(hmsbeagle-cpu-sse PRIVATE DaughterAVX.cpp)
         target_compile_definitions(hmsbeagle-cpu-sse PRIVATE PHYFUM_DAUGHTER_AVX)
         set_source_files_properties(DaughterAVX.cpp PROPERTIES COMPILE_OPTIONS "-mavx;-ffp-contract=off")
+
+        # Build where the compiler supports AVX-512F, even on a baseline host.
+        # The eight-pattern kernel always requires a separate runtime request.
+        include(CheckCXXCompilerFlag)
+        check_cxx_compiler_flag("-mavx512f" PHYFUM_COMPILER_HAS_AVX512F)
+        if(PHYFUM_COMPILER_HAS_AVX512F)
+            target_sources(hmsbeagle-cpu-sse PRIVATE DaughterAVX512.cpp)
+            target_compile_definitions(hmsbeagle-cpu-sse PRIVATE PHYFUM_DAUGHTER_AVX512)
+            set_source_files_properties(DaughterAVX512.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-ffp-contract=off")
+        endif()
     endif()
 endif()
 

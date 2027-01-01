@@ -219,10 +219,12 @@ enum BeagleFlags {
 #define BEAGLE_JOINT_PARTIALS_VERSION         1
 
 /** Preferences for the sparse sum only. Check the returned instance flags for
- * the selected width. Neither bit means scalar combination, including on older
+ * the selected width. No bit means scalar combination, including on older
  * plugins. Branch propagation and ordinary pruning still use VECTOR_SSE. */
 #define BEAGLE_FLAG_DAUGHTERS_SSE2            (1LL << 48)
 #define BEAGLE_FLAG_DAUGHTERS_AVX             (1LL << 49)
+/** Experimental. Request alone, never as part of automatic width selection. */
+#define BEAGLE_FLAG_DAUGHTERS_AVX512          (1LL << 50)
 
 
 /**
