@@ -1,6 +1,10 @@
-// Two patterns per SSE2 vector, independent of the parity of the state count.
+// Two patterns per SSE2 or NEON vector, independent of the parity of the state count.
 #include "DaughterKernels.h"
+#if defined(__aarch64__)
+#include "sse2neon.h"
+#else
 #include <emmintrin.h>
+#endif
 
 namespace beagle::cpu {
 namespace {

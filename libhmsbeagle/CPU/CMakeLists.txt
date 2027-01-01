@@ -79,6 +79,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND
             set_source_files_properties(DaughterAVX512.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-ffp-contract=off")
         endif()
     endif()
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$" AND
+       CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    # Use the same contraction policy as the ARM scalar loop. AppleClang fuses
+    # the second multiply with the addition in both versions.
+    target_sources(hmsbeagle-cpu-sse PRIVATE DaughterSSE2.cpp)
+    target_compile_definitions(hmsbeagle-cpu-sse PRIVATE PHYFUM_DAUGHTER_NEON)
 endif()
 
 install(TARGETS hmsbeagle-cpu-sse

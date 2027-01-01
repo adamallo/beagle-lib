@@ -581,16 +581,22 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
 
     gBranchEigenInfo.resize(kMatrixCount);
 
-#if defined(PHYFUM_DAUGHTER_SSE2) && defined(__x86_64__)
-    // Only the dense double CPU-SSE plugin builds these routines. The compiler's
-    // CPU probes include OS support for the required vector register state.
+#if (defined(PHYFUM_DAUGHTER_SSE2) && defined(__x86_64__)) || \
+    (defined(PHYFUM_DAUGHTER_NEON) && defined(__aarch64__))
+    // Check the actual slice of a universal macOS build. The ARM64 plugin
+    // already uses NEON for propagation. Only the daughter sum is optional.
     if (DOUBLE_PRECISION && kStateCount != 4 && !kCompactBufferCount &&
         (kFlags & BEAGLE_FLAG_SCALING_MANUAL) && (getFlags() & BEAGLE_FLAG_VECTOR_SSE)) {
+#if defined(__aarch64__)
+        constexpr auto pairFlag = BEAGLE_FLAG_DAUGHTERS_NEON;
+#else
+        constexpr auto pairFlag = BEAGLE_FLAG_DAUGHTERS_SSE2;
+        // The x86 CPU probes include OS support for the required register state.
 #ifdef PHYFUM_DAUGHTER_AVX512
         // An experimental width must be the sole daughter preference. Even a
         // combined request for every width stays on the established AVX/SSE2 path.
         const long long daughters = preferenceFlags & (BEAGLE_FLAG_DAUGHTERS_SSE2 |
-                BEAGLE_FLAG_DAUGHTERS_AVX | BEAGLE_FLAG_DAUGHTERS_AVX512);
+                BEAGLE_FLAG_DAUGHTERS_AVX | BEAGLE_FLAG_DAUGHTERS_AVX512 | BEAGLE_FLAG_DAUGHTERS_NEON);
         if (daughters == BEAGLE_FLAG_DAUGHTERS_AVX512 && __builtin_cpu_supports("avx512f")) {
             daughterKernel = daughterAVX512;
             daughterWidth = 8;
@@ -604,10 +610,11 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
             kFlags |= BEAGLE_FLAG_DAUGHTERS_AVX;
         } else
 #endif
-        if (preferenceFlags & BEAGLE_FLAG_DAUGHTERS_SSE2) {
+#endif
+        if (preferenceFlags & pairFlag) {
             daughterKernel = daughterSSE2;
             daughterWidth = 2;
-            kFlags |= BEAGLE_FLAG_DAUGHTERS_SSE2;
+            kFlags |= pairFlag;
         }
     }
 #endif
