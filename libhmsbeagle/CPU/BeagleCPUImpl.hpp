@@ -581,6 +581,28 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
 
     gBranchEigenInfo.resize(kMatrixCount);
 
+#if defined(PHYFUM_DAUGHTER_SSE2) && defined(__x86_64__)
+    // Only the dense double CPU-SSE plugin builds these routines. Prefer the
+    // widest requested width. The compiler's AVX probe also checks OS support
+    // for saving XMM and YMM registers. No AVX instructions run in this file.
+    if (DOUBLE_PRECISION && kStateCount != 4 && !kCompactBufferCount &&
+        (kFlags & BEAGLE_FLAG_SCALING_MANUAL) && (getFlags() & BEAGLE_FLAG_VECTOR_SSE)) {
+#ifdef PHYFUM_DAUGHTER_AVX
+        if ((preferenceFlags & BEAGLE_FLAG_DAUGHTERS_AVX) && __builtin_cpu_supports("avx")) {
+            daughterKernel = daughterAVX;
+            daughterWidth = 4;
+            kFlags |= BEAGLE_FLAG_DAUGHTERS_AVX;
+        } else
+#endif
+        if (preferenceFlags & BEAGLE_FLAG_DAUGHTERS_SSE2) {
+            daughterKernel = daughterSSE2;
+            daughterWidth = 2;
+            kFlags |= BEAGLE_FLAG_DAUGHTERS_SSE2;
+        }
+    }
+#endif
+    if (daughterKernel)
+        daughterScratch.resize(size_t(4) * daughterWidth * kPartialsPaddedStateCount * kPartitionCount);
     gPartialTmp1.resize(kPartialsPaddedStateCount * kPartitionCount);
     gPartialTmp2.resize(kPartialsPaddedStateCount * kPartitionCount);
 
@@ -1175,6 +1197,8 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::setPatternPartitions(int partitionCount,
     // and reduction buffers were sized for the old partition count.
     kAutoPartitioningEnabled = false;
     kAutoRootPartitioningEnabled = false;
+    if (daughterKernel)
+        daughterScratch.resize(size_t(4) * daughterWidth * kPartialsPaddedStateCount * kPartitionCount);
     gPartialTmp1.resize(size_t(kPartialsPaddedStateCount) * kPartitionCount);
     gPartialTmp2.resize(size_t(kPartialsPaddedStateCount) * kPartitionCount);
     gAdjointPartitionBuffers.resize(kStateCount * kStateCount * kPartitionCount, REALTYPE(0));
@@ -7646,12 +7670,41 @@ void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::propagateJoint(REALTYPE* a, REALTYPE* b,
     }
 }
 
-// Each worker owns one pair of padded vectors and finishes a category before
-// reusing them. Complete both products before visiting the contiguous sparse rows.
+// Each worker stays inside its own partition. Collect complete pattern blocks
+// in private scratch, then use the original one-pattern path for any tail.
 BEAGLE_CPU_TEMPLATE
 void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::calcJointPartials(REALTYPE* dest,
         const REALTYPE* child1, const REALTYPE* matrix1, const REALTYPE* child2, const REALTYPE* matrix2,
         const JointTable& table, const REALTYPE* fixed, int partition, int startPattern, int endPattern) {
+    if constexpr (std::is_same_v<REALTYPE, double>) {
+        if (daughterKernel) {
+            const int stride = kPartialsPaddedStateCount;
+            const int width = daughterWidth;
+            const int stop = endPattern - (endPattern - startPattern) % width;
+            // Each branch needs one pattern-major block and one state-major block.
+            double* x = daughterScratch.data() + size_t(partition) * 4 * width * stride;
+            double* y = x + 2 * width * stride;
+            for (int c = 0; c < kCategoryCount; ++c) {
+                for (int p = startPattern; p < stop; p += width) {
+                    const size_t base = (size_t(c) * kPaddedPatternCount + p) * stride;
+                    for (int lane = 0; lane < width; ++lane) {
+                        const int j = lane * stride;
+                        propagateJoint(x + j, y + j, child1 + base + j, matrix1 + c * kMatrixSize,
+                                       child2 + base + j, matrix2 + c * kMatrixSize);
+                    }
+                    double raw[4];
+                    const double* divisor = fixed ? fixed + p : nullptr;
+                    if (fixed && (kFlags & BEAGLE_FLAG_SCALERS_LOG)) {
+                        for (int lane = 0; lane < width; ++lane)
+                            raw[lane] = std::exp(fixed[p + lane]);
+                        divisor = raw;
+                    }
+                    daughterKernel(table, kStateCount, stride, x, y, dest + base, divisor);
+                }
+            }
+            startPattern = stop;
+        }
+    }
     const size_t offset = size_t(partition) * kPartialsPaddedStateCount;
     REALTYPE* a = gPartialTmp1.data() + offset;
     REALTYPE* b = gPartialTmp2.data() + offset;

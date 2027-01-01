@@ -26,6 +26,7 @@
 #include "libhmsbeagle/CPU/Precision.h"
 #include "libhmsbeagle/CPU/EigenDecomposition.h"
 #include "libhmsbeagle/CPU/AdjointMethods.h"
+#include "libhmsbeagle/CPU/DaughterKernels.h"
 
 #include <map>
 #include <vector>
@@ -197,12 +198,11 @@ protected:
     std::vector<REALTYPE> gPartialTmp1;
     std::vector<REALTYPE> gPartialTmp2;
 
-    // Each row describes the ordered daughter states conditional on one parent.
-    struct JointTable {
-        std::vector<int> offsets, left, right;
-        std::vector<double> probabilities;
-    };
+    // One routine per instance, independent of the active joint table.
     std::map<int, JointTable> jointTables;
+    DaughterKernel* daughterKernel = nullptr;
+    int daughterWidth = 1;
+    std::vector<double> daughterScratch;
 
     REALTYPE* outFirstDerivativesTmp;
     REALTYPE* outSecondDerivativesTmp;
@@ -782,7 +782,7 @@ protected:
                            const REALTYPE* child2, const REALTYPE* matrix2, const JointTable& table,
                            const REALTYPE* fixed, int partition, int startPattern, int endPattern);
 
-    // Only the dense products depend on the CPU vector implementation.
+    // The dense products keep their original state-wise vector implementation.
     virtual void propagateJoint(REALTYPE* a, REALTYPE* b, const REALTYPE* child1,
                                 const REALTYPE* matrix1, const REALTYPE* child2, const REALTYPE* matrix2);
 

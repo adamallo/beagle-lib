@@ -55,6 +55,22 @@ add_library(hmsbeagle-cpu-sse SHARED
         BeagleCPUAdjoint4StateSSE.hpp
         )
 
+# Keep the dispatcher and the existing branch products at the build's baseline
+# ISA. Only the four-pattern translation unit needs AVX. Native tuning must
+# remain off for binaries intended to run on a different CPU.
+option(BUILD_PHYFUM_DAUGHTER_AVX "Include four-pattern AVX joint daughter sums on x86-64" ON)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND
+   CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    target_sources(hmsbeagle-cpu-sse PRIVATE DaughterSSE2.cpp)
+    target_compile_definitions(hmsbeagle-cpu-sse PRIVATE PHYFUM_DAUGHTER_SSE2)
+    set_source_files_properties(DaughterSSE2.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    if(BUILD_PHYFUM_DAUGHTER_AVX)
+        target_sources(hmsbeagle-cpu-sse PRIVATE DaughterAVX.cpp)
+        target_compile_definitions(hmsbeagle-cpu-sse PRIVATE PHYFUM_DAUGHTER_AVX)
+        set_source_files_properties(DaughterAVX.cpp PROPERTIES COMPILE_OPTIONS "-mavx;-ffp-contract=off")
+    endif()
+endif()
+
 install(TARGETS hmsbeagle-cpu-sse
 	DESTINATION ${BEAGLE_INSTALL_DIR}
 	COMPONENT cpu_sse
