@@ -5,7 +5,7 @@
 
 namespace beagle::cpu {
 namespace {
-constexpr int width = neonDaughterWidth;
+constexpr int width = daughterBlockWidth;
 
 // Interleave pairs of states from consecutive patterns into state-major rows.
 inline void interleave(const double* input, double* out, int n, int stride) {

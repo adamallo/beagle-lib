@@ -5,7 +5,8 @@
 namespace beagle::cpu {
 namespace {
 struct Pair {
-    static constexpr int width = 2;
+    static constexpr int lanes = 2;
+    static constexpr int width = daughterBlockWidth;
 
     // Duplicate a row probability in both lanes.
     static __m128d broadcast(double w) { return _mm_set1_pd(w); }
@@ -18,11 +19,11 @@ struct Pair {
         int i = 0;
         for (; i + 1 < states; i += 2) {
             const auto x = load(src + i), y = load(src + stride + i);
-            _mm_storeu_pd(out + 2*i, _mm_unpacklo_pd(x, y));
-            _mm_storeu_pd(out + 2*i + 2, _mm_unpackhi_pd(x, y));
+            _mm_storeu_pd(out + width*i, _mm_unpacklo_pd(x, y));
+            _mm_storeu_pd(out + width*(i+1), _mm_unpackhi_pd(x, y));
         }
         if (i < states)
-            _mm_storeu_pd(out + 2*i, _mm_set_pd(src[stride + i], src[i]));
+            _mm_storeu_pd(out + width*i, _mm_set_pd(src[stride + i], src[i]));
     }
 
     // Put each parent partial back into its own BEAGLE pattern.

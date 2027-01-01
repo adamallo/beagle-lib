@@ -219,7 +219,7 @@ enum BeagleFlags {
 #define BEAGLE_JOINT_PARTIALS_VERSION         1
 
 /** Preferences for the sparse sum only. Check the returned instance flags for
- * the selected width. No bit means scalar combination, including on older
+ * the selected ISA. No ISA bit means scalar combination, including on older
  * plugins. Branch propagation and ordinary pruning still use VECTOR_SSE. */
 #define BEAGLE_FLAG_DAUGHTERS_SSE2            (1LL << 48)
 #define BEAGLE_FLAG_DAUGHTERS_AVX             (1LL << 49)
@@ -227,6 +227,9 @@ enum BeagleFlags {
 #define BEAGLE_FLAG_DAUGHTERS_AVX512          (1LL << 50)
 /** Sixteen patterns on ARM64. Leave bit 51 reserved for the earlier pair kernel. */
 #define BEAGLE_FLAG_DAUGHTERS_NEON            (1LL << 52)
+/** Instance detail only. SSE2 and AVX process sixteen patterns per block.
+ * Earlier plugins returned just the ISA bit for two or four patterns. */
+#define BEAGLE_FLAG_DAUGHTERS_X86_16          (1LL << 59)
 
 
 /**

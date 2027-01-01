@@ -68,6 +68,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND
         target_sources(hmsbeagle-cpu-sse PRIVATE DaughterAVX.cpp)
         target_compile_definitions(hmsbeagle-cpu-sse PRIVATE PHYFUM_DAUGHTER_AVX)
         set_source_files_properties(DaughterAVX.cpp PROPERTIES COMPILE_OPTIONS "-mavx;-ffp-contract=off")
+        # GCC's generic x86 target can split each unaligned AVX access in two.
+        # Keep the packed daughter rows in full 256-bit loads and stores.
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set_property(SOURCE DaughterAVX.cpp APPEND PROPERTY COMPILE_OPTIONS
+                -mno-avx256-split-unaligned-load -mno-avx256-split-unaligned-store)
+        endif()
 
         # Build where the compiler supports AVX-512F, even on a baseline host.
         # The eight-pattern kernel always requires a separate runtime request.

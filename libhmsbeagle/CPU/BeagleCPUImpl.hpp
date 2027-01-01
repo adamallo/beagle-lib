@@ -590,7 +590,7 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
 #if defined(__aarch64__)
         if (preferenceFlags & BEAGLE_FLAG_DAUGHTERS_NEON) {
             daughterKernel = daughterNEON;
-            daughterWidth = neonDaughterWidth;
+            daughterWidth = daughterBlockWidth;
             kFlags |= BEAGLE_FLAG_DAUGHTERS_NEON;
         }
 #else
@@ -609,14 +609,14 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
 #ifdef PHYFUM_DAUGHTER_AVX
         if ((preferenceFlags & BEAGLE_FLAG_DAUGHTERS_AVX) && __builtin_cpu_supports("avx")) {
             daughterKernel = daughterAVX;
-            daughterWidth = 4;
-            kFlags |= BEAGLE_FLAG_DAUGHTERS_AVX;
+            daughterWidth = daughterBlockWidth;
+            kFlags |= BEAGLE_FLAG_DAUGHTERS_AVX | BEAGLE_FLAG_DAUGHTERS_X86_16;
         } else
 #endif
         if (preferenceFlags & BEAGLE_FLAG_DAUGHTERS_SSE2) {
             daughterKernel = daughterSSE2;
-            daughterWidth = 2;
-            kFlags |= BEAGLE_FLAG_DAUGHTERS_SSE2;
+            daughterWidth = daughterBlockWidth;
+            kFlags |= BEAGLE_FLAG_DAUGHTERS_SSE2 | BEAGLE_FLAG_DAUGHTERS_X86_16;
         }
 #endif
     }
@@ -7712,7 +7712,7 @@ void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::calcJointPartials(REALTYPE* dest,
                         propagateJoint(x + j, y + j, child1 + base + j, matrix1 + c * kMatrixSize,
                                        child2 + base + j, matrix2 + c * kMatrixSize);
                     }
-                    double raw[neonDaughterWidth];
+                    double raw[daughterBlockWidth];
                     const double* divisor = fixed ? fixed + p : nullptr;
                     if (fixed && (kFlags & BEAGLE_FLAG_SCALERS_LOG)) {
                         for (int lane = 0; lane < width; ++lane)

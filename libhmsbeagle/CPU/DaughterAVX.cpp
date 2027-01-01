@@ -5,7 +5,8 @@
 namespace beagle::cpu {
 namespace {
 struct Quartet {
-    static constexpr int width = 4;
+    static constexpr int lanes = 4;
+    static constexpr int width = daughterBlockWidth;
 
     // Duplicate a row probability in all four lanes.
     static __m256d broadcast(double w) { return _mm256_set1_pd(w); }
@@ -24,11 +25,11 @@ struct Quartet {
         int i = 0;
         for (; i + 1 < states; i += 2) {
             const auto x = halves(src + i, stride), y = halves(src + stride + i, stride);
-            _mm256_storeu_pd(out + 4*i, _mm256_unpacklo_pd(x, y));
-            _mm256_storeu_pd(out + 4*i + 4, _mm256_unpackhi_pd(x, y));
+            _mm256_storeu_pd(out + width*i, _mm256_unpacklo_pd(x, y));
+            _mm256_storeu_pd(out + width*(i+1), _mm256_unpackhi_pd(x, y));
         }
         if (i < states)
-            _mm256_storeu_pd(out + 4*i, _mm256_set_pd(src[3*stride+i], src[2*stride+i], src[stride+i], src[i]));
+            _mm256_storeu_pd(out + width*i, _mm256_set_pd(src[3*stride+i], src[2*stride+i], src[stride+i], src[i]));
     }
 
     // Write one parent state per pattern without reading neighboring partials.

@@ -15,34 +15,48 @@ struct JointTable {
 // W * stride doubles for interleaving. A null divisor means no factor reuse.
 using DaughterKernel = void(const JointTable& table, int states, int stride,
                             double* a, double* b, double* dest, const double* divisor);
-constexpr int neonDaughterWidth = 16;
+constexpr int daughterBlockWidth = 16;
 DaughterKernel daughterNEON;
 DaughterKernel daughterSSE2;
 DaughterKernel daughterAVX;
 DaughterKernel daughterAVX512;
 
-// Contract one block. Each lane follows the scalar (weight * left) * right
-// order. Specialize factor reuse outside the row loop to omit unused divides.
+// Transpose one vector group at a time into contiguous rows of width patterns.
+template<class Ops>
+inline double* packDaughters(double* src, int states, int stride) {
+    double* packed = src + Ops::width * stride;
+    for (int p = 0; p < Ops::width; p += Ops::lanes)
+        Ops::pack(src + p * stride, packed + p, states, stride);
+    return packed;
+}
+
+// Share each sparse entry across the block. Each lane keeps one running sum
+// in row order. Specialize factor reuse so unscaled calls omit the divides.
 template<class Ops, bool Scaled>
 inline void combineDaughters(const JointTable& table, int states, int stride,
                              double* a, double* b, double* dest, const double* divisor) {
-    constexpr int width = Ops::width;
-    double* left = a + width * stride;
-    double* right = b + width * stride;
-    Ops::pack(a, left, states, stride);
-    Ops::pack(b, right, states, stride);
-    const auto scale = Scaled ? Ops::load(divisor) : Ops::broadcast(1.0);
+    constexpr int width = Ops::width, lanes = Ops::lanes, groups = width / lanes;
+    static_assert(width % lanes == 0 && width <= daughterBlockWidth);
+    const double* left = packDaughters<Ops>(a, states, stride);
+    const double* right = packDaughters<Ops>(b, states, stride);
     for (int i = 0; i < states; ++i) {
-        auto sum = Ops::broadcast(0.0);
+        decltype(Ops::broadcast(0.0)) sums[groups] = {};
         for (int r = table.offsets[i]; r < table.offsets[i + 1]; ++r) {
             const auto w = Ops::broadcast(table.probabilities[r]);
-            sum += (w * Ops::load(left + width * table.left[r]))
-                      * Ops::load(right + width * table.right[r]);
+            const double* x = left + width * table.left[r];
+            const double* y = right + width * table.right[r];
+            for (int g = 0; g < groups; ++g)
+                sums[g] += (w * Ops::load(x + lanes*g)) * Ops::load(y + lanes*g);
         }
-        Ops::scatter(dest + i, stride, Scaled ? sum / scale : sum);
+        for (int g = 0; g < groups; ++g) {
+            auto value = sums[g];
+            if constexpr (Scaled) value /= Ops::load(divisor + lanes*g);
+            Ops::scatter(dest + i + lanes*g*stride, stride, value);
+        }
     }
     for (int i = states; i < stride; ++i)
-        Ops::scatter(dest + i, stride, Ops::broadcast(0.0));
+        for (int p = 0; p < width; ++p)
+            dest[p*stride + i] = 0;
 }
 
 } // namespace beagle::cpu

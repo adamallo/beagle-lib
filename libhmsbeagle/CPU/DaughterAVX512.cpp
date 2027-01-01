@@ -5,7 +5,8 @@
 namespace beagle::cpu {
 namespace {
 struct Octet {
-    static constexpr int width = 8;
+    static constexpr int lanes = 8;
+    static constexpr int width = lanes;
 
     // All eight patterns use the same conditional daughter probability.
     static __m512d broadcast(double w) { return _mm512_set1_pd(w); }
@@ -48,7 +49,7 @@ struct Octet {
 };
 } // namespace
 
-// Keep factor reuse outside the sparse loop, as in the two narrower kernels.
+// Keep factor reuse outside the sparse loop, as in SSE2 and AVX.
 void daughterAVX512(const JointTable& table, int states, int stride,
                     double* a, double* b, double* dest, const double* divisor) {
     if (divisor) combineDaughters<Octet, true>(table, states, stride, a, b, dest, divisor);
