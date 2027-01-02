@@ -230,6 +230,8 @@ enum BeagleFlags {
 /** Instance detail only. SSE2 and AVX process sixteen patterns per block.
  * Earlier plugins returned just the ISA bit for two or four patterns. */
 #define BEAGLE_FLAG_DAUGHTERS_X86_16          (1LL << 59)
+/** Prefer 32-pattern NEON with 16/8/4/2/1 remainders over the older NEON bit. */
+#define BEAGLE_FLAG_DAUGHTERS_NEON_32         (1LL << 60)
 
 
 /**

@@ -588,7 +588,11 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
     if (DOUBLE_PRECISION && kStateCount != 4 && !kCompactBufferCount &&
         (kFlags & BEAGLE_FLAG_SCALING_MANUAL) && (getFlags() & BEAGLE_FLAG_VECTOR_SSE)) {
 #if defined(__aarch64__)
-        if (preferenceFlags & BEAGLE_FLAG_DAUGHTERS_NEON) {
+        if (preferenceFlags & BEAGLE_FLAG_DAUGHTERS_NEON_32) {
+            daughterKernel = daughterNEON32;
+            daughterWidth = neonBlockWidth;
+            kFlags |= BEAGLE_FLAG_DAUGHTERS_NEON_32;
+        } else if (preferenceFlags & BEAGLE_FLAG_DAUGHTERS_NEON) {
             daughterKernel = daughterNEON;
             daughterWidth = daughterBlockWidth;
             kFlags |= BEAGLE_FLAG_DAUGHTERS_NEON;
@@ -599,7 +603,8 @@ int BeagleCPUImpl<BEAGLE_CPU_GENERIC>::createInstance(int tipCount,
         // An experimental width must be the sole daughter preference. Even a
         // combined request for every width stays on the established AVX/SSE2 path.
         const long long daughters = preferenceFlags & (BEAGLE_FLAG_DAUGHTERS_SSE2 |
-                BEAGLE_FLAG_DAUGHTERS_AVX | BEAGLE_FLAG_DAUGHTERS_AVX512 | BEAGLE_FLAG_DAUGHTERS_NEON);
+                BEAGLE_FLAG_DAUGHTERS_AVX | BEAGLE_FLAG_DAUGHTERS_AVX512 | BEAGLE_FLAG_DAUGHTERS_NEON |
+                BEAGLE_FLAG_DAUGHTERS_NEON_32);
         if (daughters == BEAGLE_FLAG_DAUGHTERS_AVX512 && __builtin_cpu_supports("avx512f")) {
             daughterKernel = daughterAVX512;
             daughterWidth = 8;
@@ -7691,7 +7696,7 @@ void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::propagateJoint(REALTYPE* a, REALTYPE* b,
 }
 
 // Each worker stays inside its own partition. Collect complete pattern blocks
-// in private scratch, then use the original one-pattern path for any tail.
+// in private scratch. Only the wide NEON kernel also consumes partial blocks.
 BEAGLE_CPU_TEMPLATE
 void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::calcJointPartials(REALTYPE* dest,
         const REALTYPE* child1, const REALTYPE* matrix1, const REALTYPE* child2, const REALTYPE* matrix2,
@@ -7700,25 +7705,40 @@ void BeagleCPUImpl<BEAGLE_CPU_GENERIC>::calcJointPartials(REALTYPE* dest,
         if (daughterKernel) {
             const int stride = kPartialsPaddedStateCount;
             const int width = daughterWidth;
-            const int stop = endPattern - (endPattern - startPattern) % width;
+            // NEON32 can consume any even number of propagated patterns.
+#if defined(PHYFUM_DAUGHTER_NEON) && defined(__aarch64__)
+            const bool hierarchy = width == neonBlockWidth;
+            constexpr int maxWidth = neonBlockWidth;
+#else
+            constexpr bool hierarchy = false;
+            constexpr int maxWidth = daughterBlockWidth;
+#endif
+            const int stop = endPattern - (endPattern - startPattern) % (hierarchy ? 2 : width);
             // Each branch needs one pattern-major block and one state-major block.
             double* x = daughterScratch.data() + size_t(partition) * 4 * width * stride;
             double* y = x + 2 * width * stride;
             for (int c = 0; c < kCategoryCount; ++c) {
                 for (int p = startPattern; p < stop; p += width) {
+                    const int lanes = hierarchy ? std::min(width, stop - p) : width;
                     const size_t base = (size_t(c) * kPaddedPatternCount + p) * stride;
-                    for (int lane = 0; lane < width; ++lane) {
+                    for (int lane = 0; lane < lanes; ++lane) {
                         const int j = lane * stride;
                         propagateJoint(x + j, y + j, child1 + base + j, matrix1 + c * kMatrixSize,
                                        child2 + base + j, matrix2 + c * kMatrixSize);
                     }
-                    double raw[daughterBlockWidth];
+                    double raw[maxWidth];
                     const double* divisor = fixed ? fixed + p : nullptr;
                     if (fixed && (kFlags & BEAGLE_FLAG_SCALERS_LOG)) {
-                        for (int lane = 0; lane < width; ++lane)
+                        for (int lane = 0; lane < lanes; ++lane)
                             raw[lane] = std::exp(fixed[p + lane]);
                         divisor = raw;
                     }
+#if defined(PHYFUM_DAUGHTER_NEON) && defined(__aarch64__)
+                    if (lanes < width) {
+                        daughterNEONTail(table, kStateCount, stride, x, y, dest + base, divisor, lanes);
+                        break;
+                    }
+#endif
                     daughterKernel(table, kStateCount, stride, x, y, dest + base, divisor);
                 }
             }

@@ -16,7 +16,11 @@ struct JointTable {
 using DaughterKernel = void(const JointTable& table, int states, int stride,
                             double* a, double* b, double* dest, const double* divisor);
 constexpr int daughterBlockWidth = 16;
+constexpr int neonBlockWidth = 32;
 DaughterKernel daughterNEON;
+DaughterKernel daughterNEON32;
+// Consume an even remainder smaller than neonBlockWidth in worker-local scratch.
+void daughterNEONTail(const JointTable&, int, int, double*, double*, double*, const double*, int);
 DaughterKernel daughterSSE2;
 DaughterKernel daughterAVX;
 DaughterKernel daughterAVX512;
